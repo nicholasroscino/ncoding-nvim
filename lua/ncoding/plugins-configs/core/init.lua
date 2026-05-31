@@ -7,4 +7,5 @@ return {
 	require("ncoding.plugins-configs.core.oil"),
 	require("ncoding.plugins-configs.core.telescope"),
 	require("ncoding.plugins-configs.core.treesitter"),
+	require("ncoding.plugins-configs.core.terminal"),
 }

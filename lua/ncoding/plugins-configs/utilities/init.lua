@@ -10,4 +10,5 @@ return {
 	require("ncoding.plugins-configs.utilities.scratch"),
 	-- require("ncoding.plugins-configs.utilities.gemini-autocomplete"),
 	require("ncoding.plugins-configs.utilities.crosscratch"),
+	require("ncoding.plugins-configs.utilities.gh-notifications"),
 }

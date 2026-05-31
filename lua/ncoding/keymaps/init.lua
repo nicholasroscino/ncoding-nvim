@@ -54,6 +54,10 @@ vim.keymap.set("n", "<C-j>", "zj")
 vim.keymap.set("n", "<leader>fw", 'yiw/<C-r>"<CR>')
 vim.keymap.set("v", "<leader>fw", 'y/<C-r>"<CR>')
 
+-- github notifications
+vim.keymap.set("n", "<leader>gh", ":GHLastNotification<CR>", { desc = "[G]ithub [H]ighlight/show last" })
+vim.keymap.set("n", "<leader>gn", ":GHOpenNotification<CR>", { desc = "[G]ithub [N]otification open" })
+
 -- git diff easy
 
 vim.keymap.set("n", ">", ":diffget<CR>")

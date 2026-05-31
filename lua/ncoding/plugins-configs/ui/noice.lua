@@ -3,6 +3,26 @@ return {
     'folke/noice.nvim',
     event = 'VeryLazy',
     opts = {
+      routes = {
+        {
+          filter = {
+            event = "notify",
+            cond = function(msg)
+              return msg.opts and msg.opts.title == "Gemini"
+            end,
+          },
+          view = "notify",
+        },
+        {
+          filter = {
+            event = "notify",
+            cond = function(msg)
+              return msg.opts and msg.opts.title == "GitHub"
+            end,
+          },
+          view = "notify",
+        },
+      },
       lsp = {
         -- override markdown rendering so that **cmp** and other plugins use **Treesitter**
         override = {

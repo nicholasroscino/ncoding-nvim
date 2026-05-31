@@ -1,3 +1,60 @@
+vim.api.nvim_create_autocmd({ "TermRequest" }, {
+	callback = function()
+		local data = vim.v.termrequest
+		if not data then
+			return
+		end
+
+		local title = "Gemini"
+		local message = nil
+
+		-- Try to extract message from OSC 777;notify;[title];[message]
+		local m777_title, m777_msg = data:match("\27]777;notify;([^;]*);([^\27\007\156]*)")
+		if m777_title and m777_msg then
+			if m777_title ~= "" then
+				title = m777_title
+			end
+			message = m777_msg
+		else
+			-- Try to extract message from OSC 9;[message]
+			local m9 = data:match("\27]9;([^\27\007\156]*)")
+			if m9 then
+				message = m9
+			end
+		end
+
+		if message then
+			-- 1. Trigger a Neovim UI notification
+			vim.notify(message, vim.log.levels.INFO, {
+				title = title,
+			})
+
+			-- 2. Trigger an OS notification (macOS)
+			if vim.fn.has("mac") == 1 then
+				vim.fn.jobstart({
+					"osascript",
+					"-e",
+					"on run argv",
+					"-e",
+					"display notification (item 1 of argv) with title (item 2 of argv)",
+					"-e",
+					"end run",
+					message,
+					title,
+				})
+			elseif vim.fn.has("unix") == 1 and vim.fn.executable("notify-send") == 1 then
+				-- Generic Linux notification
+				vim.fn.jobstart({ "notify-send", title, message })
+			end
+
+			-- 3. Trigger a system notification via kitten (if available in PATH)
+			if vim.fn.executable("kitten") == 1 then
+				vim.fn.jobstart({ "kitten", "notify", title, message })
+			end
+		end
+	end,
+})
+
 vim.g.mapleader = " "
 vim.g.maplocalleader = " "
 
@@ -13,6 +70,8 @@ vim.o.relativenumber = true
 vim.o.mouse = "a"
 
 vim.o.showmode = false
+
+vim.keymap.set("n", "<leader>Q", ":bdelete<CR>", { noremap = true, silent = true })
 
 vim.opt.spell = true
 vim.opt.spelllang = "en"
