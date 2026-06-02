@@ -3,7 +3,10 @@ local M = {}
 -- Local state for marks (PR Number -> { FilePath -> Boolean })
 local pr_marks = {}
 local current_pr = nil
+local current_head_oid = nil
 local inline_comments = {}
+local draft_comments = {} -- { [pr_number] = { {path=..., line=..., side=..., body=...}, ... } }
+local draft_replies = {} -- { [pr_number] = { {thread_id=..., path=..., line=..., side=..., body=...}, ... } }
 local ns_id = vim.api.nvim_create_namespace("gh_pr_inline_comments")
 
 -- Utility to run GH commands
@@ -74,37 +77,66 @@ function M.render_comments(bufnr, path, side)
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
   vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
   
-  local file_comments = inline_comments[path]
-  if not file_comments or not file_comments[side] then return end
-
+  local file_comments = inline_comments[path] or { left = {}, right = {} }
+  local my_side_comments = file_comments[side] or {}
+  
+  -- Merge API comments with local drafts for display
+  local display_lines = {}
+  for line, comments in pairs(my_side_comments) do
+    display_lines[line] = {}
+    for _, c in ipairs(comments) do table.insert(display_lines[line], c) end
+  end
+  
+  if draft_comments[current_pr] then
+    for _, dc in ipairs(draft_comments[current_pr]) do
+      if dc.path == path and dc.side:lower() == side then
+        if not display_lines[dc.line] then display_lines[dc.line] = {} end
+        table.insert(display_lines[dc.line], { is_draft = true, body = dc.body, author = { login = "YOU" } })
+      end
+    end
+  end
+  
+  if draft_replies[current_pr] then
+    for _, dr in ipairs(draft_replies[current_pr]) do
+      if dr.path == path and dr.side:lower() == side then
+        if not display_lines[dr.line] then display_lines[dr.line] = {} end
+        table.insert(display_lines[dr.line], { is_draft = true, body = dr.body, author = { login = "YOU" } })
+      end
+    end
+  end
+  
   -- Calculate available width for wrapping
   local winid = vim.fn.bufwinid(bufnr)
   local win_width = winid ~= -1 and vim.api.nvim_win_get_width(winid) or 80
   local wrap_width = math.max(40, win_width - 15) -- Leave room for the box border and indentation
 
-  for line, comments in pairs(file_comments[side]) do
+  for line, comments in pairs(display_lines) do
     local extmark_line = line - 1
     local virt_lines = {}
+    local thread_id = nil
 
     for i, c in ipairs(comments) do
+      if c.id and not thread_id then thread_id = c.id end
       local author = c.user and c.user.login or (c.author and c.author.login or "ghost")
+      local badge = c.is_draft and " [DRAFT]" or ""
+      local hl_group = c.is_draft and "DiagnosticWarn" or "DiagnosticInfo"
       
       table.insert(virt_lines, {
-        { "  ╭─", "DiagnosticInfo" },
-        { string.format(" 󰆈 @%s ", author), "DiagnosticOk" },
-        { string.rep("─", math.min(20, wrap_width - #author - 10)), "DiagnosticInfo" },
+        { "  ╭─", hl_group },
+        { string.format(" 󰆈 @%s%s ", author, badge), c.is_draft and "DiagnosticWarn" or "DiagnosticOk" },
+        { string.rep("─", math.max(1, math.min(20, wrap_width - #author - #badge - 10))), hl_group },
       })
       
       local wrapped_lines = wrap_text(c.body or "", wrap_width)
       for _, bline in ipairs(wrapped_lines) do
         table.insert(virt_lines, {
-          { "  │ ", "DiagnosticInfo" },
+          { "  │ ", hl_group },
           { bline, "Normal" }
         })
       end
       
       table.insert(virt_lines, {
-        { "  ╰" .. string.rep("─", math.min(wrap_width, 40)), "DiagnosticInfo" }
+        { "  ╰" .. string.rep("─", math.min(wrap_width, 40)), hl_group }
       })
       
       if i < #comments then
@@ -116,7 +148,7 @@ function M.render_comments(bufnr, path, side)
       virt_lines = virt_lines,
       virt_lines_above = false,
       -- Store metadata for lookup
-      id = comments[1].id
+      id = thread_id
     })
   end
 end
@@ -193,19 +225,55 @@ function M.reply_comment()
   local bufnr = vim.api.nvim_get_current_buf()
   local line = vim.api.nvim_win_get_cursor(0)[1]
   
-  local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, {line-1, 0}, {line-1, -1}, { details = true })
+  -- Virtual lines don't have their own cursor positions, so the user might be 
+  -- resting their cursor on the line immediately above or below the comment block.
+  -- We search a radius of 1 line around the cursor to find the closest thread.
+  local search_start = math.max(0, line - 2)
+  local search_end = line
+  
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, {search_start, 0}, {search_end, -1}, { details = true })
   if #marks == 0 then
-    vim.notify("No comment thread found on this line.", vim.log.levels.WARN)
+    vim.notify("No comment thread found near this line.", vim.log.levels.WARN)
     return
   end
   
-  local thread_id = marks[1][4].id
-  M.input_float("REPLY TO THREAD", function(body)
-    gh_exec({ "api", "--method", "POST", string.format("/repos/:owner/:repo/pulls/%s/comments", current_pr), "-f", "body=" .. body, "-f", "in_reply_to=" .. thread_id }, function()
-      vim.schedule(function()
-        vim.notify("Reply transmitted.", vim.log.levels.INFO, { title = "GH Review" })
-        fetch_inline_comments(current_pr)
-      end)
+  -- Use the closest mark found in the radius
+  local thread_id = marks[#marks][1]
+  if not thread_id then return end
+
+  local lib = require("diffview.lib")
+  local view = lib.get_current_view()
+  if not view then return end
+  
+  local path, side_key
+  if view.cur_layout and view.cur_layout.windows then
+    for _, win in ipairs(view.cur_layout.windows) do
+      if win.file and win.file.bufnr == bufnr then
+        path = win.file.path
+        side_key = win.symbol
+        break
+      end
+    end
+  end
+  if not path then return end
+  
+  -- We want to reply to the specific line the thread is attached to, 
+  -- which is the line of the extmark itself (+1 because extmarks are 0-based)
+  local thread_line = marks[#marks][2] + 1
+
+  M.input_float("DRAFT REPLY", function(body)
+    if not draft_replies[current_pr] then draft_replies[current_pr] = {} end
+    table.insert(draft_replies[current_pr], {
+      thread_id = thread_id,
+      body = body,
+      path = path,
+      line = thread_line,
+      side = side_key == "a" and "left" or "right"
+    })
+    
+    vim.schedule(function()
+      vim.notify("Draft reply saved.", vim.log.levels.INFO, { title = "GH Review" })
+      M.render_comments(bufnr, path, side_key == "a" and "left" or "right")
     end)
   end)
 end
@@ -220,30 +288,33 @@ function M.add_new_comment()
   local line = vim.api.nvim_win_get_cursor(0)[1]
   
   -- Determine file path and side from Diffview view
-  local path, side_key
-  for symbol, win in pairs(view.cur_layout) do
-    if win.file and win.file.bufnr == bufnr then
-      path = win.file.path
-      side_key = symbol
-      break
+  local path, side
+  if view.cur_layout and view.cur_layout.windows then
+    for _, win in ipairs(view.cur_layout.windows) do
+      if win.file and win.file.bufnr == bufnr then
+        path = win.file.path
+        side = win.symbol == "a" and "LEFT" or "RIGHT"
+        break
+      end
     end
   end
   
-  if not path then return end
-  local side = side_key == "a" and "LEFT" or "RIGHT"
+  if not path then 
+    vim.notify("Could not determine file path for comment. Are you in a diff buffer?", vim.log.levels.ERROR)
+    return 
+  end
 
-  M.input_float("NEW COMMENT", function(body)
-    gh_exec({ 
-      "api", "--method", "POST", string.format("/repos/:owner/:repo/pulls/%s/comments", current_pr),
-      "-f", "body=" .. body,
-      "-f", "path=" .. path,
-      "-f", "side=" .. side,
-      "-i", "line=" .. line
-    }, function()
-      vim.schedule(function()
-        vim.notify("Comment posted.", vim.log.levels.INFO, { title = "GH Review" })
-        fetch_inline_comments(current_pr)
-      end)
+  M.input_float("DRAFT NEW COMMENT", function(body)
+    if not draft_comments[current_pr] then draft_comments[current_pr] = {} end
+    table.insert(draft_comments[current_pr], {
+      path = path,
+      line = line,
+      side = side,
+      body = body
+    })
+    vim.schedule(function()
+      vim.notify("Draft comment saved.", vim.log.levels.INFO, { title = "GH Review" })
+      M.render_comments(bufnr, path, side:lower())
     end)
   end)
 end
@@ -258,14 +329,68 @@ function M.submit_review()
     prompt = "SUBMIT REVIEW FOR PR #" .. current_pr .. ":",
   }, function(choice)
     if not choice then return end
-    local type = choice:match("Approve") and "--approve" or (choice:match("Request") and "--request-changes" or "--comment")
+    local action_type = choice:match("Approve") and "--approve" or (choice:match("Request") and "--request-changes" or "--comment")
     
     M.input_float("REVIEW SUMMARY", function(body)
-      gh_exec({ "pr", "review", current_pr, type, "-b", body }, function()
-        vim.schedule(function()
-          vim.notify("Review submitted successfully.", vim.log.levels.INFO, { title = "GH Review" })
+      
+      -- Gather all pending tasks
+      local comments = draft_comments[current_pr] or {}
+      local replies = draft_replies[current_pr] or {}
+      
+      -- 1. Recursive function to send NEW inline comments
+      local function send_comments(idx, on_complete)
+        if idx > #comments then
+          on_complete()
+          return
+        end
+        local c = comments[idx]
+        gh_exec({ 
+          "api", "--method", "POST", string.format("/repos/:owner/:repo/pulls/%s/comments", current_pr),
+          "-f", "body=" .. c.body,
+          "-f", "path=" .. c.path,
+          "-f", "side=" .. c.side,
+          "-f", "commit_id=" .. current_head_oid,
+          "-F", "line=" .. tostring(c.line)
+        }, function()
+          send_comments(idx + 1, on_complete)
+        end)
+      end
+
+      -- 2. Recursive function to send REPLIES
+      local function send_replies(idx, on_complete)
+        if idx > #replies then
+          on_complete()
+          return
+        end
+        local r = replies[idx]
+        gh_exec({
+          "api", "--method", "POST", string.format("/repos/:owner/:repo/pulls/%s/comments", current_pr), 
+          "-f", "body=" .. r.body, 
+          "-F", "in_reply_to=" .. r.thread_id
+        }, function()
+          send_replies(idx + 1, on_complete)
+        end)
+      end
+
+      -- 3. Function to submit the final REVIEW STATE and Summary
+      local function send_final_review()
+        gh_exec({ "pr", "review", current_pr, action_type, "-b", body or "" }, function()
+          draft_comments[current_pr] = nil
+          draft_replies[current_pr] = nil
+          vim.schedule(function()
+            vim.notify("Review published successfully!", vim.log.levels.INFO, { title = "GH Review" })
+            fetch_inline_comments(current_pr)
+          end)
+        end)
+      end
+
+      -- Execute the chain: Comments -> Replies -> Final Review
+      send_comments(1, function()
+        send_replies(1, function()
+          send_final_review()
         end)
       end)
+      
     end)
   end)
 end
@@ -327,10 +452,11 @@ function M.open_review(pr_number, mode)
   current_pr = tostring(pr_number)
   fetch_inline_comments(current_pr)
   
-  gh_exec({ "pr", "view", pr_number, "--json", "headRefName,baseRefName" }, function(stdout)
+  gh_exec({ "pr", "view", pr_number, "--json", "headRefName,baseRefName,headRefOid" }, function(stdout)
     local data = vim.json.decode(stdout)
     local head = data.headRefName
     local base = data.baseRefName
+    current_head_oid = data.headRefOid
     
     if mode == "checkout" then
       vim.schedule(function()
@@ -363,8 +489,9 @@ end
 function M.show_dashboard(pr_number)
   vim.notify("Initializing Mission Briefing...", vim.log.levels.INFO, { title = "GH Review" })
   
-  gh_exec({ "pr", "view", pr_number, "--json", "number,title,state,author,headRefName,baseRefName,mergeable,statusCheckRollup,reviews,body,comments" }, function(stdout)
+  gh_exec({ "pr", "view", pr_number, "--json", "number,title,state,author,headRefName,baseRefName,headRefOid,mergeable,statusCheckRollup,reviews,body,comments" }, function(stdout)
     local data = vim.json.decode(stdout)
+    current_head_oid = data.headRefOid
     
     vim.schedule(function()
       local approved, changes_req = 0, 0

@@ -33,6 +33,15 @@ return {
           { "n", "[c", function() require("ncoding.src.gh-pr-review").jump_comment("prev") end, { desc = "Prev comment" } },
           { "n", "r", function() require("ncoding.src.gh-pr-review").reply_comment() end, { desc = "Reply to comment" } },
           { "n", "cn", function() require("ncoding.src.gh-pr-review").add_new_comment() end, { desc = "Add new comment" } },
+          
+          -- Return to HUD
+          { "n", "q", function() 
+            vim.cmd("DiffviewClose")
+            local gh_review = require("ncoding.src.gh-pr-review")
+            if gh_review.get_current_pr() then
+              gh_review.show_dashboard(gh_review.get_current_pr())
+            end
+          end, { desc = "Return to PR Dashboard" } },
         },
         file_panel = {
           -- Mark file as reviewed locally
@@ -65,6 +74,15 @@ return {
           { "n", "<tab>", function() require("diffview.actions").toggle_files() end, { desc = "Toggle sidebar" } },
           -- Move to next file
           { "n", "<s-tab>", function() require("diffview.actions").select_next_entry() end, { desc = "Next file" } },
+          
+          -- Return to HUD
+          { "n", "q", function() 
+            vim.cmd("DiffviewClose")
+            local gh_review = require("ncoding.src.gh-pr-review")
+            if gh_review.get_current_pr() then
+              gh_review.show_dashboard(gh_review.get_current_pr())
+            end
+          end, { desc = "Return to PR Dashboard" } },
         },
       },
       hooks = {
