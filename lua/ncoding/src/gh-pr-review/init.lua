@@ -153,7 +153,145 @@ function M.render_comments(bufnr, path, side)
   end
 end
 
--- Jump to next/prev comment thread
+-- Telescope Comment Radar
+function M.comment_radar()
+  local lib = require("diffview.lib")
+  local view = lib.get_current_view()
+  if not view then
+    vim.notify("Comment Radar requires an active Diffview PR session.", vim.log.levels.WARN)
+    return
+  end
+  
+  local all_comments = {}
+  
+  -- Gather published comments
+  for path, sides in pairs(inline_comments) do
+    for side, lines in pairs(sides) do
+      for line, comments in pairs(lines) do
+        for _, c in ipairs(comments) do
+          table.insert(all_comments, {
+            path = path,
+            side = side,
+            line = line,
+            body = c.body,
+            author = c.user and c.user.login or (c.author and c.author.login or "ghost"),
+            is_draft = false
+          })
+        end
+      end
+    end
+  end
+  
+  -- Gather draft comments
+  if draft_comments[current_pr] then
+    for _, c in ipairs(draft_comments[current_pr]) do
+      table.insert(all_comments, {
+        path = c.path,
+        side = c.side:lower(),
+        line = c.line,
+        body = c.body,
+        author = "YOU",
+        is_draft = true
+      })
+    end
+  end
+  
+  -- Gather draft replies
+  if draft_replies[current_pr] then
+    for _, c in ipairs(draft_replies[current_pr]) do
+      table.insert(all_comments, {
+        path = c.path,
+        side = c.side:lower(),
+        line = c.line,
+        body = c.body,
+        author = "YOU",
+        is_draft = true
+      })
+    end
+  end
+
+  if #all_comments == 0 then
+    vim.notify("No comments found in this PR.", vim.log.levels.INFO)
+    return
+  end
+
+  local pickers = require("telescope.pickers")
+  local finders = require("telescope.finders")
+  local conf = require("telescope.config").values
+  local actions = require("telescope.actions")
+  local action_state = require("telescope.actions.state")
+
+  pickers.new({}, {
+    prompt_title = "📡 COMMENT RADAR",
+    finder = finders.new_table({
+      results = all_comments,
+      entry_maker = function(entry)
+        local badge = entry.is_draft and "[DRAFT] " or ""
+        local text = string.format("%s@%s: %s", badge, entry.author, entry.body:gsub("\n", " "))
+        return {
+          value = entry,
+          display = string.format("%-30s | %s", entry.path, text),
+          ordinal = entry.path .. " " .. text,
+        }
+      end,
+    }),
+    sorter = conf.generic_sorter({}),
+    attach_mappings = function(prompt_bufnr, map)
+      actions.select_default:replace(function()
+        actions.close(prompt_bufnr)
+        local selection = action_state.get_selected_entry().value
+        
+        -- Find the file item in Diffview's FileDict
+        local target_item = nil
+        for _, category in ipairs({"working", "staged", "conflicting"}) do
+          for _, item in ipairs(view.files[category] or {}) do
+            if item.path == selection.path then
+              target_item = item
+              break
+            end
+          end
+          if target_item then break end
+        end
+        
+        if target_item then
+          -- Instruct Diffview to open this file
+          view:set_file(target_item, false)
+          
+          -- Wait for Diffview to arrange its buffers, then jump to the line
+          vim.defer_fn(function()
+            -- Ensure tree is hidden for maximum focus
+            require("diffview.actions").toggle_files()
+            
+            -- Find the correct window for the 'side'
+            local target_winid = nil
+            local target_symbol = selection.side == "left" and "a" or "b"
+            
+            if view.cur_layout and view.cur_layout.windows then
+              for _, win in ipairs(view.cur_layout.windows) do
+                if win.symbol == target_symbol then
+                  target_winid = win.id
+                  break
+                end
+              end
+            end
+            
+            if target_winid and vim.api.nvim_win_is_valid(target_winid) then
+              vim.api.nvim_set_current_win(target_winid)
+              -- Make sure line isn't out of bounds
+              local line_count = vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(target_winid))
+              local safe_line = math.max(1, math.min(selection.line, line_count))
+              pcall(vim.api.nvim_win_set_cursor, target_winid, { safe_line, 0 })
+              vim.cmd("normal! zz") -- Center screen
+            end
+          end, 200)
+        else
+          vim.notify("Could not locate file in Diffview.", vim.log.levels.WARN)
+        end
+      end)
+      return true
+    end,
+  }):find()
+end
 function M.jump_comment(dir)
   local bufnr = vim.api.nvim_get_current_buf()
   local cursor = vim.api.nvim_win_get_cursor(0)

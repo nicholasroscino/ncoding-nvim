@@ -33,6 +33,7 @@ return {
           { "n", "[c", function() require("ncoding.src.gh-pr-review").jump_comment("prev") end, { desc = "Prev comment" } },
           { "n", "r", function() require("ncoding.src.gh-pr-review").reply_comment() end, { desc = "Reply to comment" } },
           { "n", "cn", function() require("ncoding.src.gh-pr-review").add_new_comment() end, { desc = "Add new comment" } },
+          { "n", "cf", function() require("ncoding.src.gh-pr-review").comment_radar() end, { desc = "Comment Radar (Find)" } },
           
           -- Return to HUD
           { "n", "q", function() 
@@ -83,6 +84,9 @@ return {
               gh_review.show_dashboard(gh_review.get_current_pr())
             end
           end, { desc = "Return to PR Dashboard" } },
+          
+          -- Comment Radar
+          { "n", "cf", function() require("ncoding.src.gh-pr-review").comment_radar() end, { desc = "Comment Radar (Find)" } },
         },
       },
       hooks = {
