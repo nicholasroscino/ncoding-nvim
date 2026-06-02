@@ -62,12 +62,27 @@ return {
         },
       },
       hooks = {
-        diff_buf_read = function(bufnr)
+        diff_buf_read = function(bufnr, ctx)
           -- Custom futuristic highlights for the diff buffers
           vim.api.nvim_set_hl(0, "DiffAdd", { fg = "#7ed321", bg = "#1e2d1e", bold = true })
           vim.api.nvim_set_hl(0, "DiffDelete", { fg = "#ff5f5f", bg = "#2d1e1e", bold = true })
           vim.api.nvim_set_hl(0, "DiffChange", { fg = "#4a90e2", bg = "#1e252d" })
           vim.api.nvim_set_hl(0, "DiffText", { fg = "#ffffff", bg = "#4a90e2", bold = true })
+          
+          -- Render inline PR comments
+          local lib = require("diffview.lib")
+          local view = lib.get_current_view()
+          if view and ctx and ctx.symbol then
+            local gh_review = require("ncoding.src.gh-pr-review")
+            local layout = view.cur_layout
+            if layout and layout[ctx.symbol] and layout[ctx.symbol].file then
+              local path = layout[ctx.symbol].file.path
+              local side = ctx.symbol == "a" and "left" or "right"
+              vim.defer_fn(function()
+                gh_review.render_comments(bufnr, path, side)
+              end, 50)
+            end
+          end
         end,
       },
     },

@@ -3,6 +3,8 @@ local M = {}
 -- Local state for marks (PR Number -> { FilePath -> Boolean })
 local pr_marks = {}
 local current_pr = nil
+local inline_comments = {}
+local ns_id = vim.api.nvim_create_namespace("gh_pr_inline_comments")
 
 -- Utility to run GH commands
 local function gh_exec(args, callback)
@@ -18,6 +20,103 @@ local function gh_exec(args, callback)
     end
     callback(obj.stdout)
   end)
+end
+
+-- Fetch inline comments
+local function fetch_inline_comments(pr_number)
+  inline_comments = {}
+  local cmd = { "gh", "api", string.format("/repos/:owner/:repo/pulls/%s/comments", pr_number) }
+  vim.system(cmd, { text = true }, function(obj)
+    if obj.code ~= 0 then return end
+    pcall(function()
+      local comments = vim.json.decode(obj.stdout)
+      local organized = {}
+      for _, c in ipairs(comments) do
+        local path = c.path
+        if not organized[path] then organized[path] = { left = {}, right = {} } end
+        
+        local side = c.side == "RIGHT" and "right" or "left"
+        local line = c.line or c.original_line
+        if line then
+          if not organized[path][side][line] then organized[path][side][line] = {} end
+          table.insert(organized[path][side][line], c)
+        end
+      end
+      inline_comments = organized
+    end)
+  end)
+end
+
+-- Wrap text to a specific width
+local function wrap_text(text, width)
+  local lines = {}
+  for _, line in ipairs(vim.split(text, "\n")) do
+    if #line <= width then
+      table.insert(lines, line)
+    else
+      local current_line = ""
+      for word in line:gmatch("%S+") do
+        if #current_line + #word + 1 > width then
+          table.insert(lines, current_line)
+          current_line = word
+        else
+          if current_line == "" then current_line = word else current_line = current_line .. " " .. word end
+        end
+      end
+      if current_line ~= "" then table.insert(lines, current_line) end
+    end
+  end
+  return lines
+end
+
+-- Render inline comments in a buffer
+function M.render_comments(bufnr, path, side)
+  if not vim.api.nvim_buf_is_valid(bufnr) then return end
+  vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
+  
+  local file_comments = inline_comments[path]
+  if not file_comments or not file_comments[side] then return end
+
+  -- Calculate available width for wrapping
+  local winid = vim.fn.bufwinid(bufnr)
+  local win_width = winid ~= -1 and vim.api.nvim_win_get_width(winid) or 80
+  local wrap_width = math.max(40, win_width - 15) -- Leave room for the box border and indentation
+
+  for line, comments in pairs(file_comments[side]) do
+    local extmark_line = line - 1
+    local virt_lines = {}
+
+    for i, c in ipairs(comments) do
+      local author = c.user and c.user.login or (c.author and c.author.login or "ghost")
+      
+      table.insert(virt_lines, {
+        { "  ╭─", "DiagnosticInfo" },
+        { string.format(" 󰆈 @%s ", author), "DiagnosticOk" },
+        { string.rep("─", math.min(20, wrap_width - #author - 10)), "DiagnosticInfo" },
+      })
+      
+      local wrapped_lines = wrap_text(c.body or "", wrap_width)
+      for _, bline in ipairs(wrapped_lines) do
+        table.insert(virt_lines, {
+          { "  │ ", "DiagnosticInfo" },
+          { bline, "Normal" }
+        })
+      end
+      
+      table.insert(virt_lines, {
+        { "  ╰" .. string.rep("─", math.min(wrap_width, 40)), "DiagnosticInfo" }
+      })
+      
+      if i < #comments then
+        table.insert(virt_lines, { { " ", "" } })
+      end
+    end
+    
+    pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, extmark_line, 0, {
+      virt_lines = virt_lines,
+      virt_lines_above = false,
+    })
+  end
 end
 
 -- Toggle mark for a file in a PR
@@ -75,6 +174,7 @@ end
 -- Professional View: Using Diffview.nvim
 function M.open_review(pr_number, mode)
   current_pr = tostring(pr_number)
+  fetch_inline_comments(current_pr)
   
   gh_exec({ "pr", "view", pr_number, "--json", "headRefName,baseRefName" }, function(stdout)
     local data = vim.json.decode(stdout)
@@ -112,7 +212,7 @@ end
 function M.show_dashboard(pr_number)
   vim.notify("Initializing Mission Briefing...", vim.log.levels.INFO, { title = "GH Review" })
   
-  gh_exec({ "pr", "view", pr_number, "--json", "number,title,state,author,headRefName,baseRefName,mergeable,statusCheckRollup,reviews,body" }, function(stdout)
+  gh_exec({ "pr", "view", pr_number, "--json", "number,title,state,author,headRefName,baseRefName,mergeable,statusCheckRollup,reviews,body,comments" }, function(stdout)
     local data = vim.json.decode(stdout)
     
     vim.schedule(function()
@@ -169,6 +269,24 @@ function M.show_dashboard(pr_number)
       -- Splitting body and handling empty body
       local body_lines = vim.split(data.body or "No description provided.", "\n")
       for _, line in ipairs(body_lines) do table.insert(lines, " " .. line) end
+      
+      -- Append Comments
+      if data.comments and #data.comments > 0 then
+        table.insert(lines, "")
+        table.insert(lines, separator)
+        table.insert(lines, string.format("  COMMUNICATIONS (%d):", #data.comments))
+        table.insert(lines, "")
+        
+        for _, comment in ipairs(data.comments) do
+          local author = comment.author and comment.author.login or "ghost"
+          table.insert(lines, string.format("  👤 @%s:", author))
+          local comment_body = vim.split(comment.body or "", "\n")
+          for _, c_line in ipairs(comment_body) do
+            table.insert(lines, "     " .. c_line)
+          end
+          table.insert(lines, "")
+        end
+      end
       
       -- Padding to keep footer at the bottom
       while #lines < height - 2 do table.insert(lines, "") end
