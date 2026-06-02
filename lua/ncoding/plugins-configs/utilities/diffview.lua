@@ -27,6 +27,12 @@ return {
           { "n", "<s-tab>", function() require("diffview.actions").select_next_entry() end, { desc = "Next file" } },
           -- Open file in a new tab for deep LSP navigation
           { "n", "gf", function() require("diffview.actions").goto_file_tab() end, { desc = "Open file in new tab" } },
+          
+          -- Comment Interaction
+          { "n", "]c", function() require("ncoding.src.gh-pr-review").jump_comment("next") end, { desc = "Next comment" } },
+          { "n", "[c", function() require("ncoding.src.gh-pr-review").jump_comment("prev") end, { desc = "Prev comment" } },
+          { "n", "r", function() require("ncoding.src.gh-pr-review").reply_comment() end, { desc = "Reply to comment" } },
+          { "n", "cn", function() require("ncoding.src.gh-pr-review").add_new_comment() end, { desc = "Add new comment" } },
         },
         file_panel = {
           -- Mark file as reviewed locally

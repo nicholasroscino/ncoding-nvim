@@ -18,7 +18,7 @@ local function gh_exec(args, callback)
       end)
       return
     end
-    callback(obj.stdout)
+    if callback then callback(obj.stdout) end
   end)
 end
 
@@ -115,8 +115,159 @@ function M.render_comments(bufnr, path, side)
     pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, extmark_line, 0, {
       virt_lines = virt_lines,
       virt_lines_above = false,
+      -- Store metadata for lookup
+      id = comments[1].id
     })
   end
+end
+
+-- Jump to next/prev comment thread
+function M.jump_comment(dir)
+  local bufnr = vim.api.nvim_get_current_buf()
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local cur_line = cursor[1]
+  
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, {})
+  if #marks == 0 then return end
+  
+  local target_line = nil
+  if dir == "next" then
+    for _, mark in ipairs(marks) do
+      if mark[2] + 1 > cur_line then
+        target_line = mark[2] + 1
+        break
+      end
+    end
+    if not target_line then target_line = marks[1][2] + 1 end
+  else
+    for i = #marks, 1, -1 do
+      local mark = marks[i]
+      if mark[2] + 1 < cur_line then
+        target_line = mark[2] + 1
+        break
+      end
+    end
+    if not target_line then target_line = marks[#marks][2] + 1 end
+  end
+  
+  if target_line then
+    vim.api.nvim_win_set_cursor(0, { target_line, 0 })
+  end
+end
+
+-- Floating Input Framework
+function M.input_float(title, callback)
+  local buf = vim.api.nvim_create_buf(false, true)
+  local width = 60
+  local height = 10
+  
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    row = math.floor((vim.o.lines - height) / 2),
+    col = math.floor((vim.o.columns - width) / 2),
+    width = width,
+    height = height,
+    style = "minimal",
+    border = "rounded",
+    title = { { " " .. title .. " ", "DiagnosticOk" } },
+    title_pos = "center"
+  })
+  
+  vim.api.nvim_set_option_value("filetype", "markdown", { buf = buf })
+  vim.cmd("startinsert")
+  
+  local function submit()
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    local body = table.concat(lines, "\n")
+    vim.api.nvim_win_close(win, true)
+    if body and body ~= "" then callback(body) end
+  end
+  
+  vim.keymap.set("n", "<CR>", submit, { buffer = buf })
+  vim.keymap.set("n", "q", function() vim.api.nvim_win_close(win, true) end, { buffer = buf })
+  vim.keymap.set("i", "<C-s>", submit, { buffer = buf })
+end
+
+-- Reply to a comment thread
+function M.reply_comment()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local line = vim.api.nvim_win_get_cursor(0)[1]
+  
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, {line-1, 0}, {line-1, -1}, { details = true })
+  if #marks == 0 then
+    vim.notify("No comment thread found on this line.", vim.log.levels.WARN)
+    return
+  end
+  
+  local thread_id = marks[1][4].id
+  M.input_float("REPLY TO THREAD", function(body)
+    gh_exec({ "api", "--method", "POST", string.format("/repos/:owner/:repo/pulls/%s/comments", current_pr), "-f", "body=" .. body, "-f", "in_reply_to=" .. thread_id }, function()
+      vim.schedule(function()
+        vim.notify("Reply transmitted.", vim.log.levels.INFO, { title = "GH Review" })
+        fetch_inline_comments(current_pr)
+      end)
+    end)
+  end)
+end
+
+-- Add a new comment
+function M.add_new_comment()
+  local lib = require("diffview.lib")
+  local view = lib.get_current_view()
+  if not view then return end
+  
+  local bufnr = vim.api.nvim_get_current_buf()
+  local line = vim.api.nvim_win_get_cursor(0)[1]
+  
+  -- Determine file path and side from Diffview view
+  local path, side_key
+  for symbol, win in pairs(view.cur_layout) do
+    if win.file and win.file.bufnr == bufnr then
+      path = win.file.path
+      side_key = symbol
+      break
+    end
+  end
+  
+  if not path then return end
+  local side = side_key == "a" and "LEFT" or "RIGHT"
+
+  M.input_float("NEW COMMENT", function(body)
+    gh_exec({ 
+      "api", "--method", "POST", string.format("/repos/:owner/:repo/pulls/%s/comments", current_pr),
+      "-f", "body=" .. body,
+      "-f", "path=" .. path,
+      "-f", "side=" .. side,
+      "-i", "line=" .. line
+    }, function()
+      vim.schedule(function()
+        vim.notify("Comment posted.", vim.log.levels.INFO, { title = "GH Review" })
+        fetch_inline_comments(current_pr)
+      end)
+    end)
+  end)
+end
+
+-- Submit a full review
+function M.submit_review()
+  vim.ui.select({
+    "1. 🟢 Approve",
+    "2. 💬 Comment Only",
+    "3. 🔴 Request Changes"
+  }, {
+    prompt = "SUBMIT REVIEW FOR PR #" .. current_pr .. ":",
+  }, function(choice)
+    if not choice then return end
+    local type = choice:match("Approve") and "--approve" or (choice:match("Request") and "--request-changes" or "--comment")
+    
+    M.input_float("REVIEW SUMMARY", function(body)
+      gh_exec({ "pr", "review", current_pr, type, "-b", body }, function()
+        vim.schedule(function()
+          vim.notify("Review submitted successfully.", vim.log.levels.INFO, { title = "GH Review" })
+        end)
+      end)
+    end)
+  end)
 end
 
 -- Toggle mark for a file in a PR
@@ -292,7 +443,7 @@ function M.show_dashboard(pr_number)
       while #lines < height - 2 do table.insert(lines, "") end
       
       table.insert(lines, separator)
-      table.insert(lines, " [d] Quick Diff  │  [c] Checkout Review  │  [b] Browser  │  [q] Abort")
+      table.insert(lines, " [d] Quick Diff  │  [c] Checkout Review  │  [b] Browser  │  [s] Submit Review  │  [q] Abort")
       
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
       
@@ -335,6 +486,10 @@ function M.show_dashboard(pr_number)
       
       vim.keymap.set("n", "b", function()
         vim.fn.jobstart({ "gh", "pr", "view", tostring(data.number), "--web" })
+      end, map_opts)
+
+      vim.keymap.set("n", "s", function()
+        M.submit_review()
       end, map_opts)
       
     end)
