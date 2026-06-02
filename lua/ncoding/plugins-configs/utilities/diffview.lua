@@ -25,6 +25,8 @@ return {
           { "n", "<tab>", function() require("diffview.actions").toggle_files() end, { desc = "Toggle sidebar" } },
           -- Move to next file
           { "n", "<s-tab>", function() require("diffview.actions").select_next_entry() end, { desc = "Next file" } },
+          -- Open file in a new tab for deep LSP navigation
+          { "n", "gf", function() require("diffview.actions").goto_file_tab() end, { desc = "Open file in new tab" } },
         },
         file_panel = {
           -- Mark file as reviewed locally

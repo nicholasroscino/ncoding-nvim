@@ -73,7 +73,7 @@ function M.get_current_pr()
 end
 
 -- Professional View: Using Diffview.nvim
-function M.open_review(pr_number)
+function M.open_review(pr_number, mode)
   current_pr = tostring(pr_number)
   vim.notify("Fetching PR #" .. pr_number .. " details...", vim.log.levels.INFO, { title = "GitHub Review" })
   
@@ -82,15 +82,30 @@ function M.open_review(pr_number)
     local head = data.headRefName
     local base = data.baseRefName
     
-    vim.schedule(function()
-      vim.notify("🚀 Launching Diffview: " .. base .. " ↔ " .. head, vim.log.levels.INFO, {
-        title = "GH Review",
-        render = "minimal",
-      })
-      
-      -- Open Diffview
-      vim.cmd(string.format("DiffviewOpen origin/%s...origin/%s", base, head))
-    end)
+    if mode == "checkout" then
+      vim.schedule(function()
+        vim.notify("Checking out PR #" .. pr_number .. " locally...", vim.log.levels.INFO, { title = "GitHub Review" })
+      end)
+      gh_exec({ "pr", "checkout", pr_number }, function()
+        vim.schedule(function()
+          vim.notify("🚀 Launching Checkout Review vs " .. base, vim.log.levels.INFO, {
+            title = "GH Review",
+            render = "minimal",
+          })
+          -- Compare local working tree (now checked out to PR branch) to the base branch
+          vim.cmd(string.format("DiffviewOpen origin/%s", base))
+        end)
+      end)
+    else
+      vim.schedule(function()
+        vim.notify("🚀 Launching Quick Review: " .. base .. " ↔ " .. head, vim.log.levels.INFO, {
+          title = "GH Review",
+          render = "minimal",
+        })
+        -- Read-only comparison between remotes
+        vim.cmd(string.format("DiffviewOpen origin/%s...origin/%s", base, head))
+      end)
+    end
   end)
 end
 
@@ -191,7 +206,19 @@ function M.picker()
           actions.select_default:replace(function()
             actions.close(prompt_bufnr)
             local selection = action_state.get_selected_entry()
-            M.open_review(selection.value.number)
+            
+            -- Ask user for the review mode
+            vim.ui.select({
+              "1. 🚀 Quick Review (Read-only, Fast)",
+              "2. 📦 Checkout Review (Full LSP, Local Branch)"
+            }, {
+              prompt = "Choose Review Mode for PR #" .. selection.value.number .. ":",
+            }, function(choice)
+              if not choice then return end
+              local mode = choice:match("^1") and "quick" or "checkout"
+              M.open_review(selection.value.number, mode)
+            end)
+            
           end)
           return true
         end,
