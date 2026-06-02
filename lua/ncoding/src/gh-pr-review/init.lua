@@ -75,7 +75,6 @@ end
 -- Professional View: Using Diffview.nvim
 function M.open_review(pr_number, mode)
   current_pr = tostring(pr_number)
-  vim.notify("Fetching PR #" .. pr_number .. " details...", vim.log.levels.INFO, { title = "GitHub Review" })
   
   gh_exec({ "pr", "view", pr_number, "--json", "headRefName,baseRefName" }, function(stdout)
     local data = vim.json.decode(stdout)
@@ -106,6 +105,115 @@ function M.open_review(pr_number, mode)
         vim.cmd(string.format("DiffviewOpen origin/%s...origin/%s", base, head))
       end)
     end
+  end)
+end
+
+-- The Mission Briefing HUD
+function M.show_dashboard(pr_number)
+  vim.notify("Initializing Mission Briefing...", vim.log.levels.INFO, { title = "GH Review" })
+  
+  gh_exec({ "pr", "view", pr_number, "--json", "number,title,state,author,headRefName,baseRefName,mergeable,statusCheckRollup,reviews,body" }, function(stdout)
+    local data = vim.json.decode(stdout)
+    
+    vim.schedule(function()
+      local approved, changes_req = 0, 0
+      if data.reviews then
+        for _, r in ipairs(data.reviews) do
+          if r.state == "APPROVED" then approved = approved + 1 end
+          if r.state == "CHANGES_REQUESTED" then changes_req = changes_req + 1 end
+        end
+      end
+      
+      local merge_status = data.mergeable == "MERGEABLE" and "🟢 Clean" or (data.mergeable == "CONFLICTING" and "🔴 Conflicts" or "🟡 Unknown")
+      
+      local ci_state = (data.statusCheckRollup and type(data.statusCheckRollup) == "table" and data.statusCheckRollup.state) or "UNKNOWN"
+      local ci_str = "🟡 Pending/Unknown"
+      if ci_state == "SUCCESS" then ci_str = "🟢 Passed" end
+      if ci_state == "FAILURE" then ci_str = "🔴 Failed" end
+
+      local buf = vim.api.nvim_create_buf(false, true)
+      
+      local screen_w = vim.opt.columns:get()
+      local screen_h = vim.opt.lines:get()
+      local width = math.floor(screen_w * 0.8)
+      local height = math.floor(screen_h * 0.8)
+      
+      local win = vim.api.nvim_open_win(buf, true, {
+        relative = "editor",
+        row = math.floor((screen_h - height) / 2),
+        col = math.floor((screen_w - width) / 2),
+        width = width,
+        height = height,
+        style = "minimal",
+        border = "double",
+        title = " 🚀 MISSION BRIEFING ",
+        title_pos = "center"
+      })
+      
+      local separator = string.rep("═", width)
+      local state_icon = data.state == "OPEN" and "󰊤" or (data.state == "MERGED" and "" or "󰅖")
+      
+      local lines = {
+        string.format(" 󰈚 PR #%d: %s [%s %s]", data.number, data.title, state_icon, data.state),
+        separator,
+        string.format(" 󰄛 AUTHOR:   %s", data.author.login),
+        string.format("  MERGE:    %s  %s", data.headRefName, data.baseRefName),
+        string.format("  STATUS:   %s", merge_status),
+        string.format(" 🚦 CI/CD:   %s", ci_str),
+        string.format("  REVIEWS:  %d Approved, %d Requested", approved, changes_req),
+        separator,
+        " 󰦨 PAYLOAD (Description):",
+        ""
+      }
+      
+      -- Splitting body and handling empty body
+      local body_lines = vim.split(data.body or "No description provided.", "\n")
+      for _, line in ipairs(body_lines) do table.insert(lines, " " .. line) end
+      
+      -- Padding to keep footer at the bottom
+      while #lines < height - 2 do table.insert(lines, "") end
+      
+      table.insert(lines, separator)
+      table.insert(lines, " [d] Quick Diff  │  [c] Checkout Review  │  [b] Browser  │  [q] Abort")
+      
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+      
+      -- Buffer options
+      vim.api.nvim_set_option_value("filetype", "markdown", { buf = buf })
+      vim.api.nvim_set_option_value("modifiable", false, { buf = buf })
+      vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = buf })
+      
+      -- Highlights
+      pcall(vim.api.nvim_buf_add_highlight, buf, -1, "DiffviewFilePanelTitle", 0, 0, -1)
+      pcall(vim.api.nvim_buf_add_highlight, buf, -1, "DiffviewFilePanelTitle", 2, 0, -1)
+      pcall(vim.api.nvim_buf_add_highlight, buf, -1, "DiffviewFilePanelTitle", 3, 0, -1)
+      pcall(vim.api.nvim_buf_add_highlight, buf, -1, "DiffviewFilePanelTitle", 4, 0, -1)
+      pcall(vim.api.nvim_buf_add_highlight, buf, -1, "DiffviewFilePanelCounter", #lines - 1, 0, -1)
+      
+      -- Keymaps
+      local map_opts = { buffer = buf, nowait = true, noremap = true, silent = true }
+      local close_hud = function()
+        if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
+      end
+      
+      vim.keymap.set("n", "q", close_hud, map_opts)
+      vim.keymap.set("n", "<Esc>", close_hud, map_opts)
+      
+      vim.keymap.set("n", "d", function()
+        close_hud()
+        M.open_review(data.number, "quick")
+      end, map_opts)
+      
+      vim.keymap.set("n", "c", function()
+        close_hud()
+        M.open_review(data.number, "checkout")
+      end, map_opts)
+      
+      vim.keymap.set("n", "b", function()
+        vim.fn.jobstart({ "gh", "pr", "view", tostring(data.number), "--web" })
+      end, map_opts)
+      
+    end)
   end)
 end
 
@@ -206,19 +314,8 @@ function M.picker()
           actions.select_default:replace(function()
             actions.close(prompt_bufnr)
             local selection = action_state.get_selected_entry()
-            
-            -- Ask user for the review mode
-            vim.ui.select({
-              "1. 🚀 Quick Review (Read-only, Fast)",
-              "2. 📦 Checkout Review (Full LSP, Local Branch)"
-            }, {
-              prompt = "Choose Review Mode for PR #" .. selection.value.number .. ":",
-            }, function(choice)
-              if not choice then return end
-              local mode = choice:match("^1") and "quick" or "checkout"
-              M.open_review(selection.value.number, mode)
-            end)
-            
+            -- Launch the Mission Briefing HUD instead of standard prompt
+            M.show_dashboard(selection.value.number)
           end)
           return true
         end,
