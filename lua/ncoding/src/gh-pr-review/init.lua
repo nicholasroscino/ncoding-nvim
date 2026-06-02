@@ -196,8 +196,14 @@ function M.show_dashboard(pr_number)
         if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
       end
       
-      vim.keymap.set("n", "q", close_hud, map_opts)
-      vim.keymap.set("n", "<Esc>", close_hud, map_opts)
+      local abort_and_return = function()
+        close_hud()
+        -- Return to the Telescope picker
+        vim.schedule(function() M.picker() end)
+      end
+      
+      vim.keymap.set("n", "q", abort_and_return, map_opts)
+      vim.keymap.set("n", "<Esc>", abort_and_return, map_opts)
       
       vim.keymap.set("n", "d", function()
         close_hud()
