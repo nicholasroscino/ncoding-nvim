@@ -33,6 +33,7 @@ return {
           { "n", "[c", function() require("ncoding.src.gh-pr-review").jump_comment("prev") end, { desc = "Prev comment" } },
           { "n", "r", function() require("ncoding.src.gh-pr-review").reply_comment() end, { desc = "Reply to comment" } },
           { "n", "cn", function() require("ncoding.src.gh-pr-review").add_new_comment() end, { desc = "Add new comment" } },
+          { "n", "cx", function() require("ncoding.src.gh-pr-review").delete_draft_comment() end, { desc = "Delete draft comment" } },
           { "n", "cf", function() require("ncoding.src.gh-pr-review").comment_radar() end, { desc = "Comment Radar (Find)" } },
           
           -- Return to HUD

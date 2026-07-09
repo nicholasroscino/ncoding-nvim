@@ -123,7 +123,7 @@ return {
 			},
 			provider_options = {
 				gemini = {
-					model = "gemini-3-flash-preview",
+					model = "gemini-3.1-flash-lite",
 					api_key = "MY_GEMINI_API_KEY",
 					system_prompt = "You are a senior software engineer. Your task is to provide code completion suggestions. Provide only the code, no explanations.",
 					optional = {

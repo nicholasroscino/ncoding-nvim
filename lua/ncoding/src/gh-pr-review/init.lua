@@ -220,6 +220,8 @@ function M.comment_radar()
   local conf = require("telescope.config").values
   local actions = require("telescope.actions")
   local action_state = require("telescope.actions.state")
+  local previewers = require("telescope.previewers")
+  local putils = require("telescope.previewers.utils")
 
   pickers.new({}, {
     prompt_title = "📡 COMMENT RADAR",
@@ -236,6 +238,67 @@ function M.comment_radar()
       end,
     }),
     sorter = conf.generic_sorter({}),
+    previewer = previewers.new_buffer_previewer({
+      title = "Code Preview",
+      define_preview = function(self, entry, status)
+        local filepath = entry.value.path
+        local line = entry.value.line
+        
+        -- Try to read the local file
+        local lines = {}
+        if vim.fn.filereadable(filepath) == 1 then
+          lines = vim.fn.readfile(filepath)
+        else
+          lines = { "File not found locally: " .. filepath, "Comment was left on line: " .. line }
+        end
+        
+        vim.api.nvim_buf_set_lines(self.state.bufnr, 0, -1, false, lines)
+        
+        -- Syntax highlighting
+        putils.highlighter(self.state.bufnr, filepath)
+        
+        -- Highlight the specific line and center it
+        if #lines > 0 then
+          -- Safely clamp the line number to ensure it doesn't exceed the buffer's actual length
+          local safe_line = math.max(1, math.min(line, #lines))
+          
+          pcall(vim.api.nvim_buf_add_highlight, self.state.bufnr, -1, "TelescopePreviewLine", safe_line - 1, 0, -1)
+          pcall(vim.api.nvim_win_set_cursor, self.state.winid, { safe_line, 0 })
+          -- Center the line in the preview window
+          pcall(vim.api.nvim_win_call, self.state.winid, function()
+            vim.cmd("normal! zz")
+          end)
+
+          -- Add virtual text for the comment right inside the previewer!
+          local virt_lines = {}
+          local badge = entry.value.is_draft and " [DRAFT]" or ""
+          local hl_group = entry.value.is_draft and "DiagnosticWarn" or "DiagnosticInfo"
+          
+          table.insert(virt_lines, {
+            { "  ╭─", hl_group },
+            { string.format(" 󰆈 @%s%s ", entry.value.author, badge), entry.value.is_draft and "DiagnosticWarn" or "DiagnosticOk" },
+            { string.rep("─", 20), hl_group },
+          })
+          
+          local wrapped_lines = wrap_text(entry.value.body or "", 60)
+          for _, bline in ipairs(wrapped_lines) do
+            table.insert(virt_lines, {
+              { "  │ ", hl_group },
+              { bline, "Normal" }
+            })
+          end
+          
+          table.insert(virt_lines, {
+            { "  ╰" .. string.rep("─", 40), hl_group }
+          })
+          
+          pcall(vim.api.nvim_buf_set_extmark, self.state.bufnr, ns_id, safe_line - 1, 0, {
+            virt_lines = virt_lines,
+            virt_lines_above = false,
+          })
+        end
+      end,
+    }),
     attach_mappings = function(prompt_bufnr, map)
       actions.select_default:replace(function()
         actions.close(prompt_bufnr)
@@ -457,6 +520,161 @@ function M.add_new_comment()
   end)
 end
 
+-- Delete a draft comment on the current line
+function M.delete_draft_comment()
+  local lib = require("diffview.lib")
+  local view = lib.get_current_view()
+  if not view then return end
+  
+  local bufnr = vim.api.nvim_get_current_buf()
+  local line = vim.api.nvim_win_get_cursor(0)[1]
+  
+  local path, side_key
+  if view.cur_layout and view.cur_layout.windows then
+    for _, win in ipairs(view.cur_layout.windows) do
+      if win.file and win.file.bufnr == bufnr then
+        path = win.file.path
+        side_key = win.symbol
+        break
+      end
+    end
+  end
+  if not path then return end
+  
+  local side = side_key == "a" and "left" or "right"
+  local deleted = false
+  
+  -- We check both the exact line and extmark lines (since replies are attached to thread line)
+  local search_start = math.max(0, line - 2)
+  local search_end = line
+  local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, {search_start, 0}, {search_end, -1}, { details = true })
+  local thread_line = line
+  if #marks > 0 then
+    thread_line = marks[#marks][2] + 1
+  end
+
+  if draft_comments[current_pr] then
+    for i = #draft_comments[current_pr], 1, -1 do
+      local c = draft_comments[current_pr][i]
+      if c.path == path and c.side:lower() == side and (c.line == line or c.line == thread_line) then
+        table.remove(draft_comments[current_pr], i)
+        deleted = true
+      end
+    end
+  end
+
+  if draft_replies[current_pr] then
+    for i = #draft_replies[current_pr], 1, -1 do
+      local r = draft_replies[current_pr][i]
+      if r.path == path and r.side:lower() == side and (r.line == line or r.line == thread_line) then
+        table.remove(draft_replies[current_pr], i)
+        deleted = true
+      end
+    end
+  end
+
+  if deleted then
+    vim.notify("Draft removed.", vim.log.levels.INFO, { title = "GH Review" })
+    M.render_comments(bufnr, path, side)
+  else
+    vim.notify("No draft found here to remove.", vim.log.levels.WARN, { title = "GH Review" })
+  end
+end
+
+-- Dual-Pane Review Summary UI
+function M.review_summary_ui(title, callback)
+  local width = math.floor(vim.o.columns * 0.8)
+  local top_height = math.floor(vim.o.lines * 0.5)
+  local bot_height = 10
+  
+  -- Gather draft comments to display
+  local lines = {}
+  local function append_drafts(drafts, label)
+    if not drafts or #drafts == 0 then return end
+    table.insert(lines, string.format("## 🚀 %s", label))
+    for _, d in ipairs(drafts) do
+      table.insert(lines, string.format("### 📄 %s (Line: %s)", d.path, d.line))
+      table.insert(lines, "> " .. d.body:gsub("\n", "\n> "))
+      
+      -- Attempt to show surrounding code context
+      if vim.fn.filereadable(d.path) == 1 then
+        local file_lines = vim.fn.readfile(d.path)
+        local start_line = math.max(1, d.line - 5)
+        local end_line = math.min(#file_lines, d.line + 5)
+        
+        local ext = d.path:match("^.+%.(.+)$") or ""
+        table.insert(lines, "```" .. ext)
+        for i = start_line, end_line do
+          local prefix = (i == d.line) and "-> " or "   "
+          table.insert(lines, prefix .. string.format("%4d: ", i) .. file_lines[i])
+        end
+        table.insert(lines, "```")
+      end
+      table.insert(lines, "")
+      table.insert(lines, string.rep("─", 40))
+      table.insert(lines, "")
+    end
+  end
+  
+  append_drafts(draft_comments[current_pr], "Draft Comments")
+  append_drafts(draft_replies[current_pr], "Draft Replies")
+  
+  if #lines == 0 then
+    table.insert(lines, "No draft comments. You are submitting a general review.")
+  end
+  
+  -- Top Buffer (Read-only list of drafts with context)
+  local top_buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(top_buf, 0, -1, false, lines)
+  vim.api.nvim_set_option_value("filetype", "markdown", { buf = top_buf })
+  vim.api.nvim_set_option_value("modifiable", false, { buf = top_buf })
+  
+  local top_win = vim.api.nvim_open_win(top_buf, false, {
+    relative = "editor",
+    row = math.floor((vim.o.lines - (top_height + bot_height)) / 2) - 1,
+    col = math.floor((vim.o.columns - width) / 2),
+    width = width,
+    height = top_height,
+    style = "minimal",
+    border = "rounded",
+    title = { { " 📋 PENDING REVIEW ITEMS ", "DiagnosticInfo" } },
+    title_pos = "center"
+  })
+  
+  -- Bottom Buffer (Input for summary)
+  local bot_buf = vim.api.nvim_create_buf(false, true)
+  local bot_win = vim.api.nvim_open_win(bot_buf, true, {
+    relative = "editor",
+    row = math.floor((vim.o.lines - (top_height + bot_height)) / 2) + top_height + 1,
+    col = math.floor((vim.o.columns - width) / 2),
+    width = width,
+    height = bot_height,
+    style = "minimal",
+    border = "rounded",
+    title = { { " " .. title .. " ", "DiagnosticOk" } },
+    title_pos = "center"
+  })
+  
+  vim.api.nvim_set_option_value("filetype", "markdown", { buf = bot_buf })
+  vim.cmd("startinsert")
+  
+  local function close_all()
+    if vim.api.nvim_win_is_valid(top_win) then vim.api.nvim_win_close(top_win, true) end
+    if vim.api.nvim_win_is_valid(bot_win) then vim.api.nvim_win_close(bot_win, true) end
+  end
+  
+  local function submit()
+    local input_lines = vim.api.nvim_buf_get_lines(bot_buf, 0, -1, false)
+    local body = table.concat(input_lines, "\n")
+    close_all()
+    if body then callback(body) end
+  end
+  
+  vim.keymap.set("n", "<CR>", submit, { buffer = bot_buf })
+  vim.keymap.set("i", "<C-s>", submit, { buffer = bot_buf })
+  vim.keymap.set("n", "q", close_all, { buffer = bot_buf })
+end
+
 -- Submit a full review
 function M.submit_review()
   vim.ui.select({
@@ -469,7 +687,7 @@ function M.submit_review()
     if not choice then return end
     local action_type = choice:match("Approve") and "--approve" or (choice:match("Request") and "--request-changes" or "--comment")
     
-    M.input_float("REVIEW SUMMARY", function(body)
+    M.review_summary_ui("REVIEW SUMMARY", function(body)
       
       -- Gather all pending tasks
       local comments = draft_comments[current_pr] or {}
@@ -512,7 +730,13 @@ function M.submit_review()
 
       -- 3. Function to submit the final REVIEW STATE and Summary
       local function send_final_review()
-        gh_exec({ "pr", "review", current_pr, action_type, "-b", body or "" }, function()
+        local args = { "pr", "review", current_pr, action_type }
+        if body and body ~= "" then
+          table.insert(args, "-b")
+          table.insert(args, body)
+        end
+        
+        gh_exec(args, function()
           draft_comments[current_pr] = nil
           draft_replies[current_pr] = nil
           vim.schedule(function()
@@ -625,6 +849,9 @@ end
 
 -- The Mission Briefing HUD
 function M.show_dashboard(pr_number)
+  current_pr = tostring(pr_number)
+  fetch_inline_comments(current_pr)
+  
   vim.notify("Initializing Mission Briefing...", vim.log.levels.INFO, { title = "GH Review" })
   
   gh_exec({ "pr", "view", pr_number, "--json", "number,title,state,author,headRefName,baseRefName,headRefOid,mergeable,statusCheckRollup,reviews,body,comments" }, function(stdout)

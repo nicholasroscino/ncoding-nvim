@@ -9,6 +9,7 @@ return {
 			require("ncoding.src.command-search").setup({
 				commands = {
 					{ name = "Format", desc = "Format current buffer", cmd = "ConformFormat" },
+					{ name = "Formatter", desc = "Select primary formatter", cmd = "Formatter" },
 					{ name = "Test", desc = "Run test at line", cmd = "RunTest" },
 					{ name = "Debug", desc = "Debug test on line", cmd = "RunTest debug" },
 					{ name = "GitLink", desc = "Get github code link", cmd = "CopyGithubRef" },
