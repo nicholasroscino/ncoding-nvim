@@ -11,4 +11,7 @@ return {
 	-- require("ncoding.plugins-configs.utilities.gemini-autocomplete"),
 	require("ncoding.plugins-configs.utilities.crosscratch"),
 	require("ncoding.plugins-configs.utilities.gh-notifications"),
+	require("ncoding.plugins-configs.utilities.gh-pr-review"),
+	require("ncoding.plugins-configs.utilities.formatter-selector"),
+	require("ncoding.plugins-configs.utilities.diffview"),
 }

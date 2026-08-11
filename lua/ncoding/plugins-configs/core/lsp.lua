@@ -31,7 +31,26 @@ return {
 					map("grr", require("telescope.builtin").lsp_references, "[G]oto [R]eferences")
 					map("gru", require("telescope.builtin").lsp_workspace_symbols, "[G]oto [U]sages")
 					map("gri", require("telescope.builtin").lsp_implementations, "[G]oto [I]mplementation")
-					map("grd", require("telescope.builtin").lsp_definitions, "[G]oto [D]efinition")
+					map("grd", function()
+						local in_diffview = false
+						local ok, lib = pcall(require, "diffview.lib")
+						if ok and lib.get_current_view() then
+							in_diffview = true
+						end
+
+						if in_diffview then
+							require("telescope.builtin").lsp_definitions({
+								jump_type = "tab",
+								attach_mappings = function(_, map_inner)
+									local actions = require("telescope.actions")
+									actions.select_default:replace(actions.select_tab)
+									return true
+								end,
+							})
+						else
+							require("telescope.builtin").lsp_definitions()
+						end
+					end, "[G]oto [D]efinition")
 
 					map("grD", vim.lsp.buf.declaration, "[G]oto [D]eclaration")
 
